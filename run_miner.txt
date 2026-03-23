@@ -1,0 +1,13 @@
+cd /root/trejectory_rl && source .venv/bin/activate && set -a && source .env && set +a && python -m neurons.miner \
+  --netuid "$NETUID" \
+  --wallet.name "$WALLET_MINER_NAME" \
+  --wallet.hotkey "$WALLET_HOTKEY" \
+  --subtensor.network "$SUBTENSOR_NETWORK" \
+  --agent-iterations "$AGENT_ITERATIONS" \
+  --target-seq-len "$TARGET_SEQUENCE_LENGTH" \
+  --optimization-interval "$OPTIMIZATION_INTERVAL" \
+  --model-name "$MINER_MODEL_NAME" \
+  --use-full-context \
+  --context-max-files "$CONTEXT_MAX_FILES" \
+  --context-max-size "$CONTEXT_MAX_SIZE" \
+  --logging.debug

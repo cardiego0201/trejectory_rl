@@ -1914,83 +1914,28 @@ class Miner(BaseMinerNeuron):
                             )
                             self._move_model_to_gpu()
 
-                            # Commit and push optimized code
-                            # so the validator clones the
-                            # actual optimized version.
+                            # Save optimized chunk files locally instead of pushing to GitHub.
                             try:
-                                subprocess.run(
-                                    ["git", "add", "-A"],
-                                    cwd=repo_path,
-                                    check=True,
-                                    capture_output=True,
-                                    text=True,
-                                )
-                                # Check if there is anything to commit
-                                diff_check = subprocess.run(
-                                    ["git", "diff", "--cached", "--quiet"],
-                                    cwd=repo_path,
-                                    capture_output=True,
-                                )
-                                if diff_check.returncode != 0:
-                                    # There are staged changes
-                                    subprocess.run(
-                                        [
-                                            "git",
-                                            "commit",
-                                            "-m",
-                                            f"quasar: TFLA fused triton kernel (iter {iteration})",
-                                        ],
-                                        cwd=repo_path,
-                                        check=True,
-                                        capture_output=True,
-                                        text=True,
-                                    )
-                                    # Push using GIT_ASKPASS trick to
-                                    # avoid token in CLI args / logs.
-                                    push_env = os.environ.copy()
-                                    push_env["GIT_ASKPASS"] = "/bin/echo"
-                                    push_env["GIT_TERMINAL_PROMPT"] = "0"
-                                    push_url = fork_url.replace(
-                                        "https://",
-                                        f"https://x-access-token:{self.github_token}@",
-                                    )
-                                    subprocess.run(
-                                        [
-                                            "git",
-                                            "push",
-                                            push_url,
-                                            "HEAD",
-                                        ],
-                                        cwd=repo_path,
-                                        check=True,
-                                        capture_output=True,
-                                        text=True,
-                                        env=push_env,
-                                    )
-                                    print(
-                                        "[MINER] ✅ Pushed optimized code to fork",
-                                        flush=True,
-                                    )
+                                save_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "saved_chunks")
+                                os.makedirs(save_dir, exist_ok=True)
+                                import datetime
+                                timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+                                saved_any = False
+                                target_files = ["chunk.py", "fused_recurrent.py", "gate.py", "forward_substitution.py", "chunk_intra_token_parallel.py", "__init__.py"]
+                                for fname in target_files:
+                                    src = os.path.join(repo_path, "fla", "ops", "quasar", fname)
+                                    if os.path.exists(src):
+                                        dst_name = f"iter{iteration}_{timestamp}_{fname}"
+                                        dst = os.path.join(save_dir, dst_name)
+                                        shutil.copy2(src, dst)
+                                        print(f"[MINER] 💾 Saved {fname} → saved_chunks/{dst_name}", flush=True)
+                                        saved_any = True
+                                if saved_any:
+                                    print(f"[MINER] ✅ All changed files saved locally (no GitHub push)", flush=True)
                                 else:
-                                    print(
-                                        "[MINER] No staged changes to commit",
-                                        flush=True,
-                                    )
-                            except subprocess.CalledProcessError as push_err:
-                                # Log stderr but redact the token
-                                err_msg = (
-                                    (push_err.stderr or "")
-                                    if hasattr(push_err, "stderr")
-                                    else ""
-                                )
-                                if self.github_token and err_msg:
-                                    err_msg = err_msg.replace(
-                                        self.github_token, "***"
-                                    )
-                                print(
-                                    f"[MINER] ⚠️ Failed to push optimized code: {err_msg or push_err}",
-                                    flush=True,
-                                )
+                                    print("[MINER] No target files found to save", flush=True)
+                            except Exception as save_err:
+                                print(f"[MINER] ⚠️ Failed to save files locally: {save_err}", flush=True)
 
                             # Submit
                             commit_hash = self.get_commit_hash(repo_path)
