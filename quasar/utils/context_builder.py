@@ -38,6 +38,7 @@ from collections import Counter
 # ╚════════════════════════════════════════════════════════════════════════════╝
 
 # Critical patterns that must always be included
+# Extended with TFLA (Triton Flash-Linear Attention) specific patterns
 CRITICAL_PATTERNS = [
     "chunk",
     "quasar",
@@ -46,16 +47,39 @@ CRITICAL_PATTERNS = [
     "gate",
     "fused",
     "forward",
-    "recurrent"
+    "recurrent",
+    # TFLA-specific patterns
+    "triton",
+    "autotune",
+    "parallel",
+    "scan",
+    "linear_scan",
+    "intra",
 ]
 
 # Critical keywords that indicate important files
+# Extended with TFLA-specific function/class names
 CRITICAL_KEYWORDS = [
     "chunk_quasar",
     "quasar_attention",
     "flash_attention",
     "linear_attention",
-    "__init__"
+    "__init__",
+    # TFLA-specific keywords
+    "chunk_quasar_fwd",
+    "fused_recurrent_quasar_fwd",
+    "quasar_gate_fwd",
+    "triton.jit",
+    "triton.autotune",
+    "tl.load",
+    "tl.store",
+    "tl.dot",
+    "parallel_scan",
+    "autocast_custom_fwd",
+    "autocast_custom_bwd",
+    "autotune_cache_kwargs",
+    "check_shared_mem",
+    "input_guard",
 ]
 
 # File extensions to include
@@ -216,9 +240,13 @@ def score_file_relevance(file_path: Path, target_file: str = "chunk.py") -> floa
     if file_contains_keywords(file_path, CRITICAL_KEYWORDS):
         score += 3.0
     
-    # Prefer files in src/, kernels/, or similar directories
-    if any(dir_name in path_str for dir_name in ["src", "kernels", "quasar", "attention"]):
+    # Prefer files in src/, kernels/, quasar/, triton/, or similar directories
+    if any(dir_name in path_str for dir_name in ["src", "kernels", "quasar", "attention", "triton", "ops"]):
         score += 2.0
+
+    # Boost TFLA-specific files
+    if any(kw in name_lower for kw in ["chunk", "fused_recurrent", "gate", "parallel_scan"]):
+        score += 3.0
     
     # Prefer Python files (more relevant for API)
     if file_path.suffix == ".py":
@@ -410,14 +438,21 @@ def build_full_context(
     
     # Simplified, actionable instructions
     context_parts.append("# ════════════════════════════════════════════════════════════════════════")
-    context_parts.append("# KEY REQUIREMENTS")
+    context_parts.append("# KEY REQUIREMENTS — TFLA (Triton Flash-Linear Attention)")
     context_parts.append("# ════════════════════════════════════════════════════════════════════════")
     context_parts.append("")
-    context_parts.append("When generating code, ensure:")
+    context_parts.append("When generating TFLA-optimized code, ensure:")
     context_parts.append("")
     context_parts.append("✓ Function signature matches codebase (check __init__.py and imports)")
     context_parts.append("✓ chunk_quasar function is exported correctly")
     context_parts.append("✓ Code style matches repository patterns")
+    context_parts.append("✓ @triton.jit kernels are used (not pure PyTorch) for maximum throughput")
+    context_parts.append("✓ @triton.autotune with BT/BK/BV configs targeting RTX 5090/H100")
+    context_parts.append("✓ Fused gate + chunk attention in single kernel (eliminate separate passes)")
+    context_parts.append("✓ Recurrent state h[B,H,K,V] passed efficiently between chunks")
+    context_parts.append("✓ bfloat16/float16 used throughout (no unnecessary float32 casts)")
+    context_parts.append("✓ tl.constexpr used for compile-time block sizes BT, BK, BV")
+    context_parts.append("✓ num_stages=4 for Hopper/Blackwell pipeline prefetch depth")
     context_parts.append("")
     context_parts.append("🔴 MANDATORY IMPORTS (VALIDATOR WILL REJECT WITHOUT THESE):")
     context_parts.append("You MUST include these exact imports in chunk.py:")
@@ -427,6 +462,8 @@ def build_full_context(
     context_parts.append("  from fla.utils import check_shared_mem")
     context_parts.append("  from fla.utils import input_guard")
     context_parts.append("⚠️  Missing any of these imports will cause validation to fail with score 0.0")
+    context_parts.append("")
+    context_parts.append("🎯 TFLA SCORING TARGET: Maximize tokens/sec at 1M sequence length (3.0x league multiplier)")
     context_parts.append("")
     if byoc_mode and byoc_file_path:
         context_parts.append("⚠️ EXPERT CODE PROVIDED:")

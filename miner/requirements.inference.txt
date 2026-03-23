@@ -1,16 +1,25 @@
 # Requirements for QUASAR Miner Inference Server
-# This is the minimal set of dependencies needed to run the inference server
+# Updated for TFLA (Triton Flash-Linear Attention) optimized inference
 
 # FastAPI and server
 fastapi>=0.100.0
 uvicorn[standard]>=0.23.0
 pydantic>=2.0.0
 
-# PyTorch and ML
-torch>=2.0.0
-transformers>=4.35.0
+# PyTorch and ML — use PyTorch 2.x for torch.compile support
+torch>=2.1.0
+transformers>=4.40.0
 accelerate>=0.25.0
 huggingface_hub>=0.20.0
+
+# Flash Attention 2 — significantly faster inference on Ampere/Hopper/Blackwell GPUs
+# Reduces memory usage and increases throughput for long-context inference
+# Install via: pip install flash-attn --no-build-isolation
+# (pre-built wheels available for CUDA 12.x + PyTorch 2.x)
+flash-attn>=2.5.0
+
+# Triton — required for TFLA Triton kernel compilation
+triton>=2.3.0
 
 # Utilities
 numpy>=1.24.0

@@ -58,8 +58,10 @@ class Miner(BaseMinerNeuron):
         "gate.py",
         "__init__.py",
     ]
-    TEST_SEQUENCE_LENGTHS = [4096, 16384, 65536, 100000]
-    REPORT_SEQUENCE_LENGTHS = [512, 1024, 2048]
+    # Extended sequence lengths to cover all TFLA league tiers:
+    # 100K (0.5x), 500K (1.5x), 1M (3.0x)
+    TEST_SEQUENCE_LENGTHS = [4096, 16384, 65536, 100000, 500000, 1000000]
+    REPORT_SEQUENCE_LENGTHS = [512, 1024, 2048, 4096]
 
     def __init__(self, config=None):
         super(Miner, self).__init__(config=config)
@@ -157,8 +159,10 @@ class Miner(BaseMinerNeuron):
 
         # Agent configuration
         self.agent_iterations = int(os.getenv("AGENT_ITERATIONS", "100"))
+        # Default to 1M token league (3.0x multiplier) for maximum scoring
+        # League tiers: 100K=0.5x, 500K=1.5x, 1M=3.0x
         self.target_sequence_length = int(
-            os.getenv("TARGET_SEQUENCE_LENGTH", "100000")
+            os.getenv("TARGET_SEQUENCE_LENGTH", "1000000")
         )
         self.optimization_interval = float(
             os.getenv("OPTIMIZATION_INTERVAL", "300")
@@ -1220,32 +1224,68 @@ class Miner(BaseMinerNeuron):
                     with open(filepath, "r") as f:
                         file_contents[filename] = f.read()
 
-            # Construct simplified, focused system prompt
+            # Construct TFLA-focused system prompt
             system_prompt = (
-                "You are an expert AI kernel engineer. Your job is to write optimized CUDA kernel code.\n\n"
-                "WORKFLOW:\n"
-                "1. Read the TASK section carefully - this tells you exactly what to do\n"
-                "2. Review the CONTEXT section - use it to understand code structure and requirements\n"
-                "3. If expert code is provided, USE IT as your primary reference\n"
-                "4. Generate code that matches function signatures and follows repository patterns\n"
-                "5. Output code wrapped in markdown: ```python:filename.py\n\n"
-                "OUTPUT FORMAT:\n"
+                "You are a world-class Triton/CUDA kernel engineer specializing in Triton Flash-Linear Attention (TFLA) optimizations.\n"
+                "Your task is to produce the highest-throughput Quasar attention kernel implementation possible.\n\n"
+                "═══════════════════════════════════════════════════════════\n"
+                "  TFLA OPTIMIZATION TECHNIQUES (apply ALL of these)\n"
+                "═══════════════════════════════════════════════════════════\n\n"
+                "1. TRITON KERNEL FUSION\n"
+                "   - Fuse gate, chunk, and recurrent state update into a single @triton.jit kernel\n"
+                "   - Use tl.load / tl.store with coalesced memory access patterns\n"
+                "   - Apply tl.dot for matrix multiplications within the kernel\n"
+                "   - Avoid Python-level loops that launch separate kernels per step\n\n"
+                "2. CHUNK-WISE LINEAR ATTENTION (O(n) complexity)\n"
+                "   - Divide the sequence into fixed-size chunks (e.g. BT=64 or BT=128)\n"
+                "   - Within each chunk: parallel intra-chunk attention via tl.dot\n"
+                "   - Across chunks: efficient recurrent state passing (h: [B, H, K, V])\n"
+                "   - Use chunk_size = 64 for memory efficiency, 128 for throughput\n\n"
+                "3. FUSED GATE KERNEL (eliminate separate passes)\n"
+                "   - Combine alpha-decay and beta-gate into the chunk kernel directly\n"
+                "   - Use log-space numerics for gate stability: log_alpha = log(sigmoid(g))\n"
+                "   - Accumulate gated decay via cumsum in log space within each chunk\n"
+                "   - Avoid separate gate.py calls; inline the gate into chunk_quasar_fwd\n\n"
+                "4. HARDWARE-AWARE AUTOTUNING\n"
+                "   - Use @triton.autotune with configs targeting RTX 5090 / H100 (Blackwell/Hopper)\n"
+                "   - Autotune block sizes: BT in [32, 64, 128], BK in [16, 32, 64], BV in [16, 32, 64]\n"
+                "   - Set num_warps=4 for BT≤64, num_warps=8 for BT=128\n"
+                "   - Set num_stages=2 or 4 for pipeline prefetching\n"
+                "   - Use `autotune_cache_kwargs` from fla.utils for cache key management\n\n"
+                "5. MEMORY BANDWIDTH OPTIMIZATION\n"
+                "   - Use float16 or bfloat16 throughout (avoid float32 intermediate tensors)\n"
+                "   - Apply input_guard from fla.utils to enforce dtype/contiguity\n"
+                "   - Tile K and V dimensions to maximize L2 cache reuse\n"
+                "   - Use tl.make_block_ptr for 2D block loading with boundary checks\n\n"
+                "6. PARALLEL SCAN FOR RECURRENT STATE\n"
+                "   - Use parallel prefix scan (Blelloch / work-efficient) for decay accumulation\n"
+                "   - Avoid sequential for-loops over time steps inside Triton kernels\n"
+                "   - Process multiple heads simultaneously with H dimension as grid axis\n\n"
+                "7. TOKEN-PARALLEL INTRA-CHUNK ATTENTION\n"
+                "   - Launch 2D Triton grid: (batch × heads, num_chunks)\n"
+                "   - Each program handles one (batch, head, chunk) triple\n"
+                "   - Use triangle masking tl.where for causal masking within chunk\n\n"
+                "═══════════════════════════════════════════════════════════\n"
+                "  OUTPUT FORMAT\n"
+                "═══════════════════════════════════════════════════════════\n\n"
                 "Wrap your code in markdown code blocks:\n"
                 "```python:chunk.py\n"
-                "[your code here]\n"
+                "[your complete optimized chunk.py here]\n"
+                "```\n\n"
+                "```python:fused_recurrent.py\n"
+                "[your complete optimized fused_recurrent.py here]\n"
                 "```\n\n"
                 "CRITICAL RULES:\n"
                 "- Match function signatures exactly from the codebase\n"
-                "- Export chunk_quasar function correctly\n"
-                "- Follow code style from repository files\n\n"
-                "REQUIRED IMPORTS (MUST INCLUDE):\n"
-                "You MUST include these imports from fla.utils:\n"
+                "- Export chunk_quasar function correctly (see __init__.py)\n"
+                "- Follow code style from repository files\n"
+                "- Ensure all Triton kernels compile without error on CUDA 12.x\n\n"
+                "REQUIRED IMPORTS (MANDATORY — validator rejects without these):\n"
                 "  from fla.utils import autocast_custom_bwd\n"
                 "  from fla.utils import autocast_custom_fwd\n"
                 "  from fla.utils import autotune_cache_kwargs\n"
                 "  from fla.utils import check_shared_mem\n"
                 "  from fla.utils import input_guard\n"
-                "These imports are MANDATORY - validator will reject code without them.\n"
             )
 
             # Build user prompt with TASK FIRST, then context
@@ -1267,13 +1307,22 @@ class Miner(BaseMinerNeuron):
                     )
 
                 user_prompt += (
-                    "REQUIREMENTS:\n"
-                    "1. Rewrite chunk.py and fused_recurrent.py to use kernelized gate from gate.py\n"
-                    "2. Remove pure PyTorch alpha/beta computation\n"
-                    "3. Export chunk_quasar function correctly (check __init__.py in context)\n"
-                    "4. Match function signatures from the codebase\n"
-                    "5. Include ALL required imports from fla.utils (see MANDATORY IMPORTS below)\n"
-                    "6. Follow code patterns from repository files\n\n"
+                    "TFLA OPTIMIZATION REQUIREMENTS:\n"
+                    "1. Rewrite chunk.py using a fully-fused Triton kernel (TFLA approach):\n"
+                    "   a. Fuse gate decay + intra-chunk attention + recurrent state update into ONE @triton.jit kernel\n"
+                    "   b. Use chunk_size=64 (BT) with BK=64 and BV=64 as default autotune starting configs\n"
+                    "   c. Grid: (batch * heads, num_chunks) — each program handles one chunk\n"
+                    "   d. Within chunk: compute log-space cumulative decay, apply causal masking, accumulate output\n"
+                    "   e. Across chunks: pass recurrent hidden state h[B,H,K,V] between chunk programs\n"
+                    "2. Rewrite fused_recurrent.py for the inter-chunk recurrent update:\n"
+                    "   a. Fuse recurrent state update into a single tl.dot-based Triton kernel\n"
+                    "   b. Support bfloat16/float16 with autocast via autocast_custom_fwd/bwd\n"
+                    "3. Remove all pure PyTorch alpha/beta computation — move to Triton\n"
+                    "4. Apply @triton.autotune with hardware-aware configs (RTX 5090/H100 tuned)\n"
+                    "5. Export chunk_quasar function correctly (check __init__.py in context)\n"
+                    "6. Match all function signatures from the codebase exactly\n"
+                    "7. Include ALL required imports from fla.utils (see MANDATORY IMPORTS below)\n"
+                    "8. Maximize throughput for sequences up to 1,000,000 tokens (1M token league = 3.0x multiplier)\n\n"
                     "🔴 MANDATORY IMPORTS (VALIDATOR WILL REJECT WITHOUT THESE):\n"
                     "You MUST include these exact imports in chunk.py:\n"
                     "  from fla.utils import autocast_custom_bwd\n"
@@ -1282,6 +1331,10 @@ class Miner(BaseMinerNeuron):
                     "  from fla.utils import check_shared_mem\n"
                     "  from fla.utils import input_guard\n"
                     "⚠️  Missing any of these imports will cause validation to fail with score 0.0\n\n"
+                    "🎯 TFLA PERFORMANCE TARGET: Maximize tokens/sec at 1M sequence length\n"
+                    "   - Use tl.constexpr for compile-time block sizes\n"
+                    "   - Use num_stages=4 for Hopper/Blackwell pipeline depth\n"
+                    "   - Prefer bfloat16 accumulators for numerical stability + speed\n\n"
                 )
 
                 user_prompt += "=" * 80 + "\n"
@@ -1311,15 +1364,22 @@ class Miner(BaseMinerNeuron):
                 # Final reminder
                 user_prompt += (
                     "\n" + "=" * 80 + "\n"
-                    "FINAL CHECKLIST BEFORE OUTPUTTING CODE:\n"
+                    "TFLA FINAL CHECKLIST BEFORE OUTPUTTING CODE:\n"
                     "=" * 80 + "\n"
                     "□ All MANDATORY IMPORTS are included (autocast_custom_bwd, autocast_custom_fwd, etc.)\n"
                     "□ chunk_quasar function is exported correctly\n"
-                    "□ Function signatures match codebase\n"
-                    "□ Code follows repository patterns\n"
-                    "□ Tests will pass\n"
+                    "□ Function signatures match codebase exactly\n"
+                    "□ @triton.jit kernels are used (not pure PyTorch)\n"
+                    "□ @triton.autotune configs target RTX5090/H100 block sizes\n"
+                    "□ Gate fusion is inline (no separate gate.py call in hot path)\n"
+                    "□ Recurrent state h[B,H,K,V] is passed between chunks efficiently\n"
+                    "□ bfloat16/float16 is used throughout (no unnecessary float32 casts)\n"
+                    "□ tl.constexpr used for BT, BK, BV block sizes\n"
+                    "□ Code compiles on CUDA 12.x without errors\n"
+                    "□ Logit verification will pass (cosine_sim >= 0.99 vs reference model)\n"
                     "\n"
                     "REMINDER: Missing required imports will cause validator to reject with score 0.0\n"
+                    "REMINDER: Maximize TPS at 1M sequence length for the 3.0x league multiplier\n"
                     "Output your code wrapped in markdown code blocks.\n"
                     "=" * 80 + "\n"
                 )
@@ -1331,8 +1391,16 @@ class Miner(BaseMinerNeuron):
                         user_prompt += f"=== {fname} ===\n{content}\n\n"
 
                 user_prompt += (
-                    "Please rewrite `chunk.py` and `fused_recurrent.py` to use the kernelized gate mechanism from `gate.py`. "
-                    "Remove the pure PyTorch alpha/beta computation."
+                    "Please rewrite `chunk.py` and `fused_recurrent.py` using TFLA (Triton Flash-Linear Attention) techniques:\n"
+                    "1. Fuse gate + chunk + recurrent state update into a single @triton.jit kernel\n"
+                    "2. Use chunk_size=64 with BK=64, BV=64 as default autotune configs\n"
+                    "3. Apply @triton.autotune targeting RTX 5090/H100 hardware\n"
+                    "4. Remove all pure PyTorch alpha/beta computation - move to Triton kernels\n"
+                    "5. Use bfloat16/float16 throughout for maximum throughput\n"
+                    "6. Include ALL mandatory fla.utils imports:\n"
+                    "   from fla.utils import autocast_custom_bwd, autocast_custom_fwd\n"
+                    "   from fla.utils import autotune_cache_kwargs, check_shared_mem, input_guard\n"
+                    "7. Maximize tokens/sec at 1M sequence length (3.0x league multiplier)\n"
                 )
 
             # Generate code with streaming
@@ -1870,7 +1938,7 @@ class Miner(BaseMinerNeuron):
                                             "git",
                                             "commit",
                                             "-m",
-                                            f"quasar: optimized kernel (iter {iteration})",
+                                            f"quasar: TFLA fused triton kernel (iter {iteration})",
                                         ],
                                         cwd=repo_path,
                                         check=True,

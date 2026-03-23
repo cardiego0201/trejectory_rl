@@ -55,7 +55,23 @@ from contextlib import asynccontextmanager
 # Model configuration
 MODEL_NAME = os.environ.get("MODEL_NAME", "Qwen/Qwen2.5-0.5B-Instruct")
 DEVICE = os.environ.get("DEVICE", "cuda" if torch.cuda.is_available() else "cpu")
-DTYPE = torch.float16 if DEVICE == "cuda" else torch.float32
+
+# TFLA inference dtype selection:
+# - bfloat16: preferred on Ampere+ (RTX 3090+, A100, H100, RTX 5090)
+#   → better numerical range, same throughput as float16, no overflow
+# - float16: fallback for older GPUs (Volta, Pascal)
+# - float32: CPU inference only
+def _select_dtype() -> torch.dtype:
+    if DEVICE != "cuda":
+        return torch.float32
+    # Prefer bfloat16 on sm_80+ (Ampere and newer, including Blackwell sm_120)
+    if torch.cuda.is_available():
+        major = torch.cuda.get_device_capability()[0]
+        if major >= 8:  # Ampere (sm_80) and newer
+            return torch.bfloat16
+    return torch.float16
+
+DTYPE = _select_dtype()
 
 # Server configuration
 HOST = os.environ.get("HOST", "0.0.0.0")
@@ -83,37 +99,62 @@ def load_model():
     # Load tokenizer first (lightweight)
     tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME, trust_remote_code=True)
     
-    # Memory-efficient loading options for CPU
+    # Memory-efficient loading options
     load_kwargs = {
         "trust_remote_code": True,
         "low_cpu_mem_usage": True,  # Reduces peak memory during loading
     }
-    
+
     if DEVICE == "cpu":
         # For CPU, use float32 and no device_map
         load_kwargs["torch_dtype"] = torch.float32
         load_kwargs["device_map"] = None
     else:
-        # For CUDA, use float16 and auto device_map
+        # For CUDA: use BF16 on Ampere+, FP16 on older GPUs
         load_kwargs["torch_dtype"] = DTYPE
         load_kwargs["device_map"] = "auto"
-    
+
+        # Enable Flash Attention 2 for faster inference on Ampere+ GPUs
+        # This significantly reduces memory usage and increases throughput for
+        # long-context inference matching TFLA's long-sequence focus
+        try:
+            load_kwargs["attn_implementation"] = "flash_attention_2"
+            print(f"[INFERENCE] Flash Attention 2 enabled")
+        except Exception:
+            # flash_attention_2 not available — fall back to sdpa
+            try:
+                load_kwargs["attn_implementation"] = "sdpa"
+                print(f"[INFERENCE] Using scaled_dot_product_attention (sdpa)")
+            except Exception:
+                print(f"[INFERENCE] Using default attention implementation")
+
     model = AutoModelForCausalLM.from_pretrained(
         MODEL_NAME,
         **load_kwargs
     )
-    
+
     if DEVICE == "cpu" or not hasattr(model, 'hf_device_map'):
         model = model.to(DEVICE)
-    
+
     model.eval()
-    
-    # Enable memory-efficient attention if available
+
+    # Enable KV cache
     if hasattr(model.config, "use_cache"):
         model.config.use_cache = True
-    
-    print(f"Model loaded successfully")
-    print(f"Model parameters: {sum(p.numel() for p in model.parameters()):,}")
+
+    # Apply torch.compile for additional throughput on CUDA (PyTorch 2.x+)
+    # This JIT-compiles the forward pass for reduced kernel launch overhead
+    use_compile = os.environ.get("USE_TORCH_COMPILE", "auto").lower()
+    if DEVICE == "cuda" and use_compile != "false":
+        try:
+            # Use "reduce-overhead" mode — optimal for repeated same-shape inference
+            model = torch.compile(model, mode="reduce-overhead", fullgraph=False)
+            print(f"[INFERENCE] torch.compile enabled (mode=reduce-overhead)")
+        except Exception as e:
+            print(f"[INFERENCE] torch.compile not available: {e}")
+
+    print(f"Model loaded successfully | dtype={DTYPE} | device={DEVICE}")
+    print(f"Model parameters: {sum(p.numel() for p in model.parameters() if not hasattr(p, '_is_compiled')):,}")
 
 
 @asynccontextmanager
@@ -148,6 +189,7 @@ class HealthResponse(BaseModel):
     status: str
     model_name: str
     device: str
+    dtype: str
 
 
 # ╔════════════════════════════════════════════════════════════════════════════╗
@@ -168,7 +210,8 @@ async def health():
     return HealthResponse(
         status="healthy" if model is not None else "loading",
         model_name=MODEL_NAME,
-        device=DEVICE
+        device=DEVICE,
+        dtype=str(DTYPE)
     )
 
 

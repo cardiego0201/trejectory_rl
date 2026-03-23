@@ -17,7 +17,9 @@
 #   GET /health    - Health check
 #   GET /model_info - Model information
 
-ARG CUDA_VERSION=12.2.0
+# CUDA 12.8 required for Blackwell (sm_120) GPU support (RTX 5090, RTX 6000 Pro)
+# Also supports Hopper (sm_90, H100) and Ampere (sm_80, A100/RTX 3090/4090)
+ARG CUDA_VERSION=12.8.0
 FROM nvidia/cuda:${CUDA_VERSION}-runtime-ubuntu22.04
 
 # Set environment variables
